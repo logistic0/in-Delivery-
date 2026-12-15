@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>التتبع المباشر للمناديب</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Cairo', 'sans-serif'] },
+                    colors: {
+                        primary: '#0f172a',
+                        secondary: '#2563eb',
+                        accent: '#10b981'
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        html, body {
+            font-family: 'Cairo', sans-serif;
+            background-color: #f8fafc;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+        }
+        .delegate-pin {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 40px;
+            height: 40px;
+            border-radius: 9999px;
+            color: #ffffff;
+            border: 3px solid #ffffff;
+            box-shadow: 0 8px 20px rgba(15, 23, 42, 0.35);
+        }
+        .leaflet-popup-content-wrapper {
+            font-family: 'Cairo', sans-serif !important;
+            border-radius: 14px !important;
+            text-align: right;
+            direction: rtl;
+        }
+    </style>
+</head>
+<body class="flex flex-col h-[100dvh] overflow-hidden text-slate-800">
+
+    <!-- Top Header -->
+    <header class="bg-primary text-white px-4 py-3.5 shadow-md flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-400 flex items-center justify-center">
+                <i class="fa-solid fa-satellite-dish text-xl"></i>
+            </div>
+            <div>
+                <h1 class="text-lg sm:text-xl font-black leading-tight">التتبع المباشر للمناديب</h1>
+                <p class="text-xs text-slate-300 font-bold">متابعة مواقع المناديب وأماكن تواجدهم الحالية لحظة بلحظة</p>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+            <button onclick="refreshLiveDelegates(true)" class="bg-emerald-500 hover:bg-emerald-600 text-white px-3.5 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center gap-1.5 transition active:scale-95">
+                <i class="fa-solid fa-rotate"></i> تحديث الآن
+            </button>
+            <a href="del14.html" class="bg-white/10 hover:bg-white/20 text-white px-3.5 py-2 rounded-xl font-black text-xs sm:text-sm flex items-center gap-1.5 transition">
+                <i class="fa-solid fa-motorcycle"></i> تطبيق المندوب
+            </a>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="flex-grow flex flex-col lg:flex-row overflow-hidden">
+        
+        <!-- Map Panel -->
+        <section class="h-[48dvh] lg:h-full lg:flex-1 p-3 sm:p-4 relative shrink-0">
+            <div class="w-full h-full rounded-[1.75rem] overflow-hidden shadow-lg border border-slate-200 bg-slate-200 relative">
+                <div id="trackerMap" class="w-full h-full"></div>
+                <div class="absolute top-3 right-3 z-[400] bg-slate-900/90 backdrop-blur text-white px-3.5 py-2 rounded-xl text-xs font-black shadow flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping inline-block"></span>
+                    <span>متاح للمتابعة: <span id="activeDelegatesCount">0</span> مندوب</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- Delegates List Sidebar -->
+        <aside class="flex-1 lg:w-96 lg:max-w-md bg-white border-t lg:border-t-0 lg:border-r border-slate-200 flex flex-col overflow-hidden">
+            <div class="p-3.5 border-b border-slate-100 space-y-2.5 shrink-0">
+                <input type="text" id="delegateSearchInput" oninput="renderDelegatesList()" placeholder="ابحث باسم المندوب أو الكود أو الفرع..." class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold focus:outline-none focus:border-secondary">
+                <div class="flex items-center justify-between text-xs font-bold text-slate-500">
+                    <span>اضغط على المندوب لتحديد موقعه على الخريطة</span>
+                    <span id="lastSyncClock" dir="ltr">--:--:--</span>
+                </div>
+            </div>
+
+            <div id="delegatesListContainer" class="flex-grow overflow-y-auto p-3.5 space-y-3">
+                <div class="text-center py-10 text-xs font-bold text-slate-400">جاري تحميل مواقع المناديب...</div>
+            </div>
+        </aside>
+
+    </main>
+
+    <script>
+        (function() {
+            'use strict';
+
+            const DB_URL = 'https://story-64520-default-rtdb.firebaseio.com/';
+            let mapInstance = null;
+            let markersLayer = null;
+            let delegatesMapData = {};
+            let branchesMapData = {};
+            let selectedDelegateId = null;
+
+            function escapeHTML(str) {
+                if (str === null || str === undefined) return '';
+                return String(str)
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;');
+            }
+
+            function formatElapsed(ts) {
+                if (!ts) return 'غير معروف';
+                const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+                if (diffSec < 60) return `منذ ${diffSec} ثانية`;
+                const mins = Math.floor(diffSec / 60);
+                if (mins < 60) return `منذ ${mins} دقيقة`;
+                const hrs = Math.floor(mins / 60);
+                return `منذ ${hrs} ساعة`;
+            }
+
+            async function fetchJSON(path) {
+                const res = await fetch(`${DB_URL}${path}`, { cache: 'no-store' });
+                if (!res.ok) throw new Error('Network error');
+                return res.json();
+            }
+
+            function initMap() {
+                if (mapInstance || typeof L === 'undefined') return;
+                mapInstance = L.map('trackerMap', {
+                    center: [30.165, 31.415],
+                    zoom: 12,
+                    zoomControl: true
+                });
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom: 19,
+                    attribution: '&copy; OpenStreetMap'
+                }).addTo(mapInstance);
+                markersLayer = L.layerGroup().addTo(mapInstance);
+            }
+
+            function createPinIcon(isSelected) {
+                const bg = isSelected ? '#059669' : '#2563eb';
+                return L.divIcon({
+                    className: '',
+                    html: `<div class="delegate-pin" style="background:${bg};"><i class="fa-solid fa-motorcycle text-sm"></i></div>`,
+                    iconSize: [40, 40],
+                    iconAnchor: [20, 20],
+                    popupAnchor: [0, -20]
+                });
+            }
+
+            window.focusDelegateOnMap = function(delegateId) {
+                selectedDelegateId = delegateId;
+                const d = delegatesMapData[delegateId];
+                renderDelegatesList();
+                plotDelegatesOnMap(false);
+
+                if (d && mapInstance && typeof d.lat === 'number' && typeof d.lng === 'number') {
+                    mapInstance.setView([d.lat, d.lng], 15, { animate: true });
+                }
+            };
+
+            function plotDelegatesOnMap(shouldFitAll = false) {
+                if (!mapInstance || !markersLayer) return;
+                markersLayer.clearLayers();
+
+                const list = getFilteredDelegates();
+                const bounds = [];
+
+                list.forEach(d => {
+                    if (typeof d.lat !== 'number' || typeof d.lng !== 'number') return;
+                    const isSel = d.delegateId === selectedDelegateId;
+                    const marker = L.marker([d.lat, d.lng], { icon: createPinIcon(isSel) });
+
+                    const branchLabel = d.branchName || branchesMapData[d.branchId]?.name || 'فرع غير محدد';
+                    marker.bindPopup(`
+                        <div class="p-1 space-y-1">
+                            <div class="font-black text-sm text-slate-900">${escapeHTML(d.delegateName)} (${escapeHTML(d.delegateCode || '')})</div>
+                            <div class="text-xs font-bold text-blue-700">${escapeHTML(branchLabel)}</div>
+                            <div class="text-xs text-slate-600">${escapeHTML(d.statusText || 'نشط')} • ${formatElapsed(d.updatedAt)}</div>
+                            <a href="https://www.google.com/maps?q=${d.lat},${d.lng}" target="_blank" rel="noopener noreferrer" class="inline-block mt-1 bg-emerald-600 text-white text-xs font-black px-2.5 py-1 rounded-lg">فتح في خرائط جوجل</a>
+                        </div>
+                    `);
+
+                    marker.on('click', () => {
+                        selectedDelegateId = d.delegateId;
+                        renderDelegatesList();
+                    });
+
+                    marker.addTo(markersLayer);
+                    bounds.push([d.lat, d.lng]);
+                });
+
+                if (shouldFitAll && bounds.length > 0 && !selectedDelegateId) {
+                    mapInstance.fitBounds(bounds, { padding: [45, 45], maxZoom: 14 });
+                }
+            }
+
+            function getFilteredDelegates() {
+                const q = (document.getElementById('delegateSearchInput')?.value || '').trim().toLowerCase();
+                return Object.keys(delegatesMapData)
+                    .map(k => ({ delegateId: k, ...delegatesMapData[k] }))
+                    .filter(d => {
+                        if (!d || typeof d.lat !== 'number' || typeof d.lng !== 'number') return false;
+                        if (!q) return true;
+                        const name = String(d.delegateName || '').toLowerCase();
+                        const code = String(d.delegateCode || '').toLowerCase();
+                        const branch = String(d.branchName || branchesMapData[d.branchId]?.name || '').toLowerCase();
+                        return name.includes(q) || code.includes(q) || branch.includes(q);
+                    })
+                    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            }
+
+            window.renderDelegatesList = function() {
+                const container = document.getElementById('delegatesListContainer');
+                const countEl = document.getElementById('activeDelegatesCount');
+                if (!container) return;
+
+                const list = getFilteredDelegates();
+                if (countEl) countEl.textContent = list.length;
+
+                if (list.length === 0) {
+                    container.innerHTML = `
+                        <div class="text-center py-10 px-4 bg-slate-50 rounded-2xl border border-slate-100">
+                            <i class="fa-solid fa-location-dot text-3xl text-slate-300 mb-2"></i>
+                            <p class="text-sm font-black text-slate-600">لا توجد مواقع مباشرة مسجلة للمناديب حالياً</p>
+                            <p class="text-xs font-bold text-slate-400 mt-1">سيظهر موقع المندوب تلقائياً بمجرد فتحه لتطبيق المندوب وتفعيل GPS</p>
+                        </div>
+                    `;
+                    return;
+                }
+
+                container.innerHTML = list.map(d => {
+                    const isSel = d.delegateId === selectedDelegateId;
+                    const branchLabel = d.branchName || branchesMapData[d.branchId]?.name || 'فرع غير محدد';
+                    const isOnline = (Date.now() - Number(d.updatedAt || 0)) < 120000;
+
+                    return `
+                        <div onclick="focusDelegateOnMap('${escapeHTML(d.delegateId)}')" class="${isSel ? 'bg-emerald-50 border-emerald-400' : 'bg-white border-slate-200 hover:border-blue-300'} border-2 rounded-2xl p-3.5 cursor-pointer transition-all shadow-sm">
+                            <div class="flex items-start justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-2">
+                                        <span class="w-2.5 h-2.5 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-400'} shrink-0"></span>
+                                        <h3 class="font-black text-sm text-primary truncate">${escapeHTML(d.delegateName)}</h3>
+                                        ${d.delegateCode ? `<span class="text-xs font-black bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md">${escapeHTML(d.delegateCode)}</span>` : ''}
+                                    </div>
+                                    <p class="text-xs font-bold text-blue-700 mt-1 truncate"><i class="fa-solid fa-store ml-1"></i>${escapeHTML(branchLabel)}</p>
+                                    <p class="text-xs font-bold text-slate-500 mt-1" dir="ltr"><i class="fa-solid fa-crosshairs ml-1 text-emerald-600"></i>${Number(d.lat).toFixed(5)}, ${Number(d.lng).toFixed(5)}</p>
+                                    ${d.activeOrderNumber ? `<p class="text-xs font-black text-amber-700 mt-1"><i class="fa-solid fa-box ml-1"></i>أوردر نشط: #${escapeHTML(d.activeOrderNumber)}</p>` : ''}
+                                </div>
+                                <div class="text-left shrink-0">
+                                    <span class="text-[11px] font-black text-slate-500 block">${formatElapsed(d.updatedAt)}</span>
+                                    <a href="https://www.google.com/maps?q=${d.lat},${d.lng}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="mt-2 inline-flex items-center gap-1 bg-slate-900 hover:bg-slate-800 text-white text-xs font-black px-2.5 py-1.5 rounded-xl">
+                                        <i class="fa-solid fa-up-right-from-square"></i> خريطة
+                                    </a>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            };
+
+            window.refreshLiveDelegates = async function(shouldFit = false) {
+                try {
+                    const today = new Date();
+                    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
+                    const [liveData, branchesData, delegatesData, todayRecords] = await Promise.all([
+                        fetchJSON('live_delegates.json').catch(() => ({})),
+                        fetchJSON('branches.json').catch(() => ({})),
+                        fetchJSON('delegates.json').catch(() => ({})),
+                        fetchJSON(`daily_records/${todayStr}.json`).catch(() => ({}))
+                    ]);
+
+                    branchesMapData = branchesData || {};
+                    const mergedMap = {};
+
+                    // 1. Primary source: live_delegates.json
+                    if (liveData && typeof liveData === 'object') {
+                        Object.keys(liveData).forEach(k => {
+                            const item = liveData[k];
+                            if (item && typeof item.lat === 'number' && typeof item.lng === 'number') {
+                                mergedMap[k] = { delegateId: k, ...item };
+                            }
+                        });
+                    }
+
+                    // 2. Fallback from delegates.json if coordinates exist on delegate profile
+                    if (delegatesData && typeof delegatesData === 'object') {
+                        Object.keys(delegatesData).forEach(k => {
+                            const d = delegatesData[k];
+                            if (!d || typeof d !== 'object') return;
+                            const lat = Number(d.lat ?? d.latitude ?? d.lastLocation?.lat);
+                            const lng = Number(d.lng ?? d.longitude ?? d.lastLocation?.lng);
+                            if (!mergedMap[k] && !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                                mergedMap[k] = {
+                                    delegateId: k,
+                                    delegateName: d.name || k,
+                                    delegateCode: d.code || '',
+                                    branchId: d.branchId || '',
+                                    branchName: branchesMapData[d.branchId]?.name || '',
+                                    lat,
+                                    lng,
+                                    statusText: 'آخر موقع مسجل',
+                                    updatedAt: d.lastSeen || d.updatedAt || Date.now()
+                                };
+                            }
+                        });
+                    }
+
+                    // 3. Fallback from today's records (deliveryLocation or customerCoords)
+                    if (todayRecords && typeof todayRecords === 'object') {
+                        Object.keys(todayRecords).forEach(bKey => {
+                            const branchRecs = todayRecords[bKey];
+                            if (!branchRecs || typeof branchRecs !== 'object') return;
+                            Object.keys(branchRecs).forEach(rKey => {
+                                const r = branchRecs[rKey];
+                                if (!r || !r.delegateId) return;
+                                const loc = (r.deliveryLocation && typeof r.deliveryLocation === 'object')
+                                    ? r.deliveryLocation
+                                    : (r.customerCoords && typeof r.customerCoords === 'object' ? r.customerCoords : null);
+                                if (!loc) return;
+                                const lat = Number(loc.lat);
+                                const lng = Number(loc.lng);
+                                const ts = Number(r.deliveryTimestamp || r.outTimestamp || r.timestamp || 0);
+                                if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                                    const existing = mergedMap[r.delegateId];
+                                    if (!existing || ts > (existing.updatedAt || 0)) {
+                                        const delProf = delegatesData?.[r.delegateId] || {};
+                                        mergedMap[r.delegateId] = {
+                                            delegateId: r.delegateId,
+                                            delegateName: r.delegateName || delProf.name || r.delegateId,
+                                            delegateCode: r.delegateCode || delProf.code || '',
+                                            branchId: r.branchId || bKey,
+                                            branchName: branchesMapData[r.branchId || bKey]?.name || '',
+                                            lat,
+                                            lng,
+                                            statusText: r.orderNumber ? `حركة أوردر #${r.orderNumber}` : 'آخر حركة مسجلة',
+                                            activeOrderNumber: r.status === 'out_for_delivery' ? r.orderNumber : '',
+                                            updatedAt: ts || Date.now()
+                                        };
+                                    }
+                                }
+                            });
+                        });
+                    }
+
+                    delegatesMapData = mergedMap;
+
+                    const now = new Date();
+                    const clockEl = document.getElementById('lastSyncClock');
+                    if (clockEl) {
+                        clockEl.textContent = now.toTimeString().slice(0, 8);
+                    }
+
+                    renderDelegatesList();
+                    plotDelegatesOnMap(shouldFit);
+                } catch (e) {}
+            };
+
+            document.addEventListener('DOMContentLoaded', () => {
+                initMap();
+                refreshLiveDelegates(true);
+                setInterval(() => refreshLiveDelegates(false), 10000);
+            });
+        })();
+    </script>
+</body>
+</html>
